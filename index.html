@@ -1,0 +1,933 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#E11D48">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <title>Amigo Secreto</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
+
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    if (window.tailwind) tailwind.config = {
+      theme: { extend: { fontFamily: {
+        display: ['"Plus Jakarta Sans"', 'Inter', 'sans-serif'],
+        sans: ['Inter', 'system-ui', 'sans-serif']
+      } } }
+    };
+  </script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.9.3/dist/confetti.browser.min.js"></script>
+  <!-- Login com Google (Google Identity Services) -->
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+
+  <style>
+    html, body { background: #F8FAFC; }
+    body { font-family: Inter, system-ui, sans-serif; -webkit-tap-highlight-color: transparent; }
+    .font-display { font-family: "Plus Jakarta Sans", Inter, sans-serif; }
+    .festive-bg {
+      background:
+        radial-gradient(1200px 500px at 10% -10%, rgba(225, 29, 72, .14), transparent 60%),
+        radial-gradient(900px 500px at 110% 10%, rgba(5, 150, 105, .12), transparent 60%),
+        #F8FAFC;
+    }
+    .hero-gradient { background: linear-gradient(135deg, #E11D48 0%, #F43F5E 55%, #EC4899 100%); }
+    .dots { background-image: radial-gradient(rgba(255,255,255,.18) 1.5px, transparent 1.5px); background-size: 18px 18px; }
+    @keyframes toastIn { from { opacity: 0; transform: translateY(-10px) scale(.97); } to { opacity: 1; transform: none; } }
+    @keyframes toastOut { to { opacity: 0; transform: translateY(-10px) scale(.97); } }
+    .toast-in { animation: toastIn .25s ease-out; } .toast-out { animation: toastOut .2s ease-in forwards; }
+    @keyframes modalIn { from { opacity: 0; transform: translateY(16px) scale(.97); } to { opacity: 1; transform: none; } }
+    @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+    .modal-in { animation: modalIn .25s cubic-bezier(.2,.9,.3,1.1); } .fade-in { animation: fadeIn .2s ease-out; }
+    @keyframes revealPop { 0% { opacity: 0; transform: scale(.75) rotate(-4deg); } 60% { opacity: 1; transform: scale(1.04) rotate(1deg); } 100% { transform: none; } }
+    .reveal-pop { animation: revealPop .75s cubic-bezier(.2,.9,.3,1.2); }
+    @keyframes floaty { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-7px); } }
+    .floaty { animation: floaty 3.2s ease-in-out infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .spinner { width: 1.1em; height: 1.1em; border: 2.5px solid currentColor; border-right-color: transparent; border-radius: 9999px; animation: spin .7s linear infinite; display: inline-block; flex-shrink: 0; }
+    @keyframes shimmer { 100% { transform: translateX(100%); } }
+    .skeleton { position: relative; overflow: hidden; background: #E2E8F0; }
+    .skeleton::after { content: ""; position: absolute; inset: 0; transform: translateX(-100%); background: linear-gradient(90deg, transparent, rgba(255,255,255,.6), transparent); animation: shimmer 1.4s infinite; }
+    .scroll-thin::-webkit-scrollbar { width: 6px; } .scroll-thin::-webkit-scrollbar-thumb { background: #CBD5E1; border-radius: 9999px; }
+  </style>
+</head>
+<body class="text-slate-800 antialiased">
+  <div id="app"></div>
+  <div id="toasts" class="fixed top-4 inset-x-0 z-[70] flex flex-col items-center gap-2 px-4 pointer-events-none sm:items-end sm:right-4 sm:left-auto"></div>
+  <div id="modal-root"></div>
+
+<script>
+/* =====================================================================
+   🔧 CONFIGURAÇÃO — preencha os dois campos abaixo
+   ---------------------------------------------------------------------
+   API_URL: URL do App da Web do Apps Script (termina em /exec)
+   GOOGLE_CLIENT_ID: ID do cliente OAuth do Google Cloud
+                     (termina em .apps.googleusercontent.com)
+   Enquanto estiverem vazios, o app mostra o passo a passo de instalação.
+   ===================================================================== */
+const API_URL = "";
+const GOOGLE_CLIENT_ID = "";
+
+/* 🔗 URL pública do app (opcional). Deixe vazio para usar o endereço atual.
+   Preencha se embutir no Google Sites como CÓDIGO HTML. */
+const APP_PUBLIC_URL = "";
+
+const POLL_MS = 12000;   // atualização automática (dicas, inscrições, status)
+
+/* ===================== Estado ===================== */
+const S = {
+  view: 'loading',              // loading | setup | login | lobby | group
+  token: null, tokenExp: 0, user: null,
+  pendingGroup: null,
+  groups: [], groupsLoaded: false,
+  groupId: null, data: null, dataKey: '',
+  tab: 'mine', tabInit: false,
+  revealed: false, justRevealed: false, result: null,
+};
+let pollTimer = null;
+
+/* ===================== Utilitários ===================== */
+const $ = (sel, root = document) => root.querySelector(sel);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const icons = () => { try { window.lucide && window.lucide.createIcons(); } catch (_) {} };
+function formatDate(iso) { if (!iso) return ''; const [y, m, d] = String(iso).split('-'); return (y && m && d) ? `${d}/${m}/${y}` : iso; }
+function formatMoney(v) { const n = Number(v); return n ? n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) : ''; }
+function initials(name) { const p = String(name || '?').trim().split(/\s+/); return ((p[0]?.[0] || '') + (p.length > 1 ? p[p.length - 1][0] : '')).toUpperCase() || '?'; }
+function firstName(name) { return String(name || '').trim().split(/\s+/)[0] || ''; }
+function avatarColor(seed) {
+  const pal = ['bg-rose-100 text-rose-700', 'bg-emerald-100 text-emerald-700', 'bg-amber-100 text-amber-700', 'bg-sky-100 text-sky-700', 'bg-violet-100 text-violet-700', 'bg-pink-100 text-pink-700'];
+  let h = 0; for (const c of String(seed)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return pal[h % pal.length];
+}
+function lsGet(k) { try { return localStorage.getItem(k) || ''; } catch (_) { return ''; } }
+function lsSet(k, v) { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch (_) {} }
+function isConfigured() { return /\/exec$/.test(API_URL.trim()) && /\.apps\.googleusercontent\.com$/.test(GOOGLE_CLIENT_ID.trim()); }
+function inIframe() { try { return window.self !== window.top; } catch (_) { return true; } }
+function baseUrl() { return (APP_PUBLIC_URL || (location.origin + location.pathname)).trim().split('#')[0].split('?')[0]; }
+function shareLink(gid) { return `${baseUrl()}?grupo=${encodeURIComponent(gid)}`; }
+function setUrlGroup(gid) {
+  try { const u = new URL(location.href); gid ? u.searchParams.set('grupo', gid) : u.searchParams.delete('grupo'); history.replaceState(null, '', u.toString()); } catch (_) {}
+}
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; }
+  catch (_) {
+    try { const ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0'; document.body.appendChild(ta); ta.select(); const ok = document.execCommand('copy'); ta.remove(); return ok; }
+    catch (_) { return false; }
+  }
+}
+function openExternal(url) { const a = document.createElement('a'); a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer'; document.body.appendChild(a); a.click(); a.remove(); }
+function celebrate() {
+  if (!window.confetti) return;
+  const colors = ['#E11D48', '#059669', '#FACC15', '#F472B6', '#FFFFFF'];
+  confetti({ particleCount: 140, spread: 85, origin: { y: 0.6 }, colors, zIndex: 80 });
+  setTimeout(() => confetti({ particleCount: 70, angle: 60, spread: 65, origin: { x: 0, y: 0.7 }, colors, zIndex: 80 }), 250);
+  setTimeout(() => confetti({ particleCount: 70, angle: 120, spread: 65, origin: { x: 1, y: 0.7 }, colors, zIndex: 80 }), 420);
+}
+
+/* ===================== Estilos ===================== */
+const INPUT = 'w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-4 focus:ring-rose-100 focus:border-rose-400 transition';
+const LABEL = 'block text-sm font-semibold text-slate-700 mb-1.5';
+const BTN = 'inline-flex items-center justify-center gap-2 rounded-xl px-5 py-3 font-semibold transition active:scale-[.98] disabled:opacity-50 disabled:cursor-not-allowed';
+const BTN_PRIMARY = `${BTN} bg-rose-600 text-white hover:bg-rose-700 shadow-lg shadow-rose-200/70`;
+const BTN_EMERALD = `${BTN} bg-emerald-600 text-white hover:bg-emerald-700 shadow-lg shadow-emerald-200/70`;
+const BTN_SECONDARY = `${BTN} bg-white text-slate-700 border border-slate-200 hover:bg-slate-50`;
+const BTN_GHOST = `${BTN} text-slate-600 hover:bg-slate-100`;
+const CARD = 'bg-white rounded-3xl border border-slate-100 shadow-sm';
+
+/* ===================== Toasts e modais ===================== */
+function toast(message, type = 'info', ms = 3800) {
+  const cfg = { success: ['circle-check', 'bg-emerald-600'], error: ['circle-alert', 'bg-rose-600'], info: ['info', 'bg-slate-900'], warn: ['triangle-alert', 'bg-amber-500'] }[type] || ['info', 'bg-slate-900'];
+  const el = document.createElement('div');
+  el.className = `toast-in pointer-events-auto w-full max-w-sm flex items-start gap-3 rounded-2xl px-4 py-3 shadow-xl text-white ${cfg[1]}`;
+  el.innerHTML = `<i data-lucide="${cfg[0]}" class="w-5 h-5 mt-0.5 shrink-0"></i><p class="text-sm font-medium leading-snug flex-1">${esc(message)}</p><button class="opacity-70 hover:opacity-100" aria-label="Fechar">✕</button>`;
+  const remove = () => { el.classList.add('toast-out'); setTimeout(() => el.remove(), 200); };
+  el.querySelector('button').onclick = remove;
+  $('#toasts').appendChild(el); icons(); setTimeout(remove, ms);
+}
+let modalOnClose = null;
+function openModal({ title, icon = 'sparkles', iconCls = 'bg-rose-100 text-rose-600', body, onClose }) {
+  closeModal();
+  $('#modal-root').innerHTML = `
+    <div class="fixed inset-0 z-[60] flex items-end sm:items-center justify-center sm:p-4">
+      <div class="absolute inset-0 bg-slate-900/50 backdrop-blur-sm fade-in" data-backdrop></div>
+      <div role="dialog" aria-modal="true" class="modal-in relative w-full max-w-lg bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl max-h-[92vh] overflow-y-auto scroll-thin">
+        <div class="flex items-start gap-3 p-6 pb-2">
+          <span class="w-11 h-11 rounded-2xl grid place-items-center shrink-0 ${iconCls}"><i data-lucide="${icon}" class="w-5 h-5"></i></span>
+          <h3 class="font-display text-xl font-bold text-slate-900 flex-1 pt-2">${esc(title)}</h3>
+          <button data-action="close-modal" class="p-2 -mr-2 rounded-xl text-slate-400 hover:bg-slate-100" aria-label="Fechar"><i data-lucide="x" class="w-5 h-5"></i></button>
+        </div>
+        <div class="px-6 pb-6">${body}</div>
+      </div>
+    </div>`;
+  $('#modal-root [data-backdrop]').onclick = closeModal;
+  modalOnClose = onClose || null;
+  icons();
+}
+function closeModal() { const root = $('#modal-root'); if (!root.innerHTML) return; root.innerHTML = ''; const cb = modalOnClose; modalOnClose = null; if (cb) cb(); }
+function confirmDialog({ title, message, confirmText = 'Confirmar', danger = false, icon = 'circle-help' }) {
+  return new Promise(resolve => {
+    let done = false; const answer = v => { if (!done) { done = true; resolve(v); } };
+    openModal({
+      title, icon, iconCls: danger ? 'bg-rose-100 text-rose-600' : 'bg-emerald-100 text-emerald-600', onClose: () => answer(false),
+      body: `<p class="text-slate-600 leading-relaxed">${message}</p>
+        <div class="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 mt-6">
+          <button data-c="no" class="${BTN_SECONDARY}">Cancelar</button>
+          <button data-c="yes" class="${danger ? BTN_PRIMARY : BTN_EMERALD}">${esc(confirmText)}</button>
+        </div>`
+    });
+    $('#modal-root [data-c="yes"]').onclick = () => { answer(true); closeModal(); };
+    $('#modal-root [data-c="no"]').onclick = () => { answer(false); closeModal(); };
+  });
+}
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+
+async function withBusy(btn, fn) {
+  if (!btn) return fn();
+  if (btn.dataset.busy) return;
+  const html = btn.innerHTML;
+  btn.dataset.busy = '1'; btn.disabled = true;
+  btn.innerHTML = `<span class="spinner"></span><span>Aguarde…</span>`;
+  try { return await fn(); }
+  finally { if (btn.isConnected) { btn.innerHTML = html; btn.disabled = false; delete btn.dataset.busy; icons(); } }
+}
+
+/* ===================== Comunicação com a planilha (Apps Script) ===================== */
+async function api(action, payload = {}) {
+  if (!S.token || Date.now() > S.tokenExp - 30000) {
+    expireSession();
+    const e = new Error('Sua sessão expirou. Entre novamente.'); e.code = 'auth'; throw e;
+  }
+  let res;
+  try {
+    res = await fetch(API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },   // evita preflight CORS
+      body: JSON.stringify({ action, payload, idToken: S.token })
+    });
+  } catch (_) {
+    const e = new Error('Não foi possível falar com a planilha. Verifique sua internet e a API_URL.'); e.code = 'network'; throw e;
+  }
+  let data;
+  try { data = await res.json(); }
+  catch (_) { const e = new Error('Resposta inválida do Apps Script. Confira se a implantação está como "Qualquer pessoa".'); e.code = 'bad'; throw e; }
+  if (!data.ok) {
+    if (data.code === 'auth') expireSession();
+    const e = new Error(data.error || 'Erro inesperado.'); e.code = data.code; throw e;
+  }
+  return data.data;
+}
+
+/* ===================== Login com Google ===================== */
+function parseJwt(t) {
+  const b = t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+  const bin = atob(b + '==='.slice((b.length + 3) % 4));
+  return JSON.parse(decodeURIComponent([...bin].map(c => '%' + c.charCodeAt(0).toString(16).padStart(2, '0')).join('')));
+}
+function setToken(t) {
+  const p = parseJwt(t);
+  S.token = t;
+  S.tokenExp = (p.exp || 0) * 1000;
+  S.user = { email: String(p.email || '').toLowerCase(), name: p.name || String(p.email || '').split('@')[0], picture: p.picture || '' };
+  lsSet('as_token', t);
+}
+function expireSession() {
+  if (S.groupId && !S.pendingGroup) S.pendingGroup = S.groupId;
+  stopPolling();
+  S.token = null; S.tokenExp = 0; S.user = null;
+  lsSet('as_token', '');
+  if (S.view !== 'login' && S.view !== 'setup') { S.view = 'login'; render(); toast('Sua sessão expirou. Entre novamente para continuar.', 'warn'); }
+}
+
+let gisReady = false, promptShown = false;
+function waitForGis() {
+  return new Promise((resolve, reject) => {
+    let n = 0;
+    const t = setInterval(() => {
+      if (window.google?.accounts?.id) { clearInterval(t); resolve(); }
+      else if (++n > 150) { clearInterval(t); reject(new Error('gis')); }
+    }, 100);
+  });
+}
+async function initGis() {
+  try {
+    await waitForGis();
+    google.accounts.id.initialize({
+      client_id: GOOGLE_CLIENT_ID,
+      callback: onGoogleCredential,
+      auto_select: true,
+      cancel_on_tap_outside: false,
+      use_fedcm_for_prompt: true,
+      itp_support: true,
+    });
+    gisReady = true;
+    if (S.view === 'login') renderGoogleButton();
+  } catch (_) {
+    const box = $('#gbtn');
+    if (box) box.innerHTML = `<p class="text-sm text-rose-600 text-center">Não foi possível carregar o login do Google. Verifique sua internet ou abra o app em outro navegador.</p>`;
+  }
+}
+function renderGoogleButton() {
+  const box = $('#gbtn');
+  if (!box || !gisReady) return;
+  box.innerHTML = '';
+  google.accounts.id.renderButton(box, { theme: 'outline', size: 'large', shape: 'pill', text: 'signin_with', locale: 'pt-BR', logo_alignment: 'center', width: Math.max(220, Math.min(340, box.clientWidth || 300)) });
+  if (!promptShown) { promptShown = true; try { google.accounts.id.prompt(); } catch (_) {} }
+}
+function onGoogleCredential(resp) {
+  try { setToken(resp.credential); } catch (_) { return toast('Não foi possível concluir o login.', 'error'); }
+  toast(`Bem-vindo(a), ${firstName(S.user.name)}!`, 'success', 2500);
+  afterLogin();
+}
+async function logout() {
+  if (!await confirmDialog({ title: 'Sair da conta?', message: 'Você pode entrar de novo a qualquer momento com sua conta Google.', confirmText: 'Sair', danger: true, icon: 'log-out' })) return;
+  try { google.accounts.id.disableAutoSelect(); } catch (_) {}
+  stopPolling();
+  Object.assign(S, { token: null, tokenExp: 0, user: null, groups: [], groupsLoaded: false, pendingGroup: null });
+  clearGroup(); lsSet('as_token', ''); setUrlGroup(null);
+  promptShown = true; // não reabrir o One Tap logo após sair
+  S.view = 'login'; render();
+}
+
+/* ===================== Renderização (preserva o que se está digitando) ===================== */
+function captureForm() {
+  const fields = {};
+  document.querySelectorAll('#app [data-keep]').forEach(el => { if (el.dataset.dirty) fields[el.dataset.keep] = el.value; });
+  const a = document.activeElement;
+  return { fields, focus: a?.dataset?.keep || null, s: a?.selectionStart, e: a?.selectionEnd };
+}
+function restoreForm(st) {
+  for (const [k, v] of Object.entries(st.fields)) { const el = $(`#app [data-keep="${k}"]`); if (el) { el.value = v; el.dataset.dirty = '1'; } }
+  if (st.focus) { const el = $(`#app [data-keep="${st.focus}"]`); if (el) { el.focus(); try { if (st.s != null) el.setSelectionRange(st.s, st.e); } catch (_) {} } }
+}
+document.addEventListener('input', e => { if (e.target?.dataset?.keep) e.target.dataset.dirty = '1'; });
+
+function render() {
+  const st = captureForm();
+  const app = $('#app');
+  const views = { setup: viewSetup, login: viewLogin, lobby: viewLobby, group: viewGroup };
+  app.innerHTML = (views[S.view] || viewLoading)();
+  restoreForm(st);
+  icons();
+  if (S.view === 'login') renderGoogleButton();
+  if (S.justRevealed) setTimeout(() => { S.justRevealed = false; }, 900);
+}
+
+/* ===================== Views ===================== */
+function viewLoading() {
+  return `<div class="min-h-screen festive-bg grid place-items-center p-6"><div class="text-center">
+    <div class="mx-auto w-16 h-16 rounded-2xl bg-rose-600 text-white grid place-items-center shadow-lg shadow-rose-200 floaty"><i data-lucide="gift" class="w-8 h-8"></i></div>
+    <p class="mt-5 text-slate-500 font-medium flex items-center gap-2 justify-center"><span class="spinner text-rose-600"></span>Carregando…</p>
+  </div></div>`;
+}
+
+function viewSetup() {
+  const step = (n, title, html) => `<li class="flex gap-4">
+    <span class="w-8 h-8 rounded-full bg-rose-600 text-white grid place-items-center font-bold shrink-0">${n}</span>
+    <div class="flex-1 pt-1"><p class="font-semibold text-slate-900">${title}</p><div class="text-sm text-slate-600 mt-1 leading-relaxed space-y-1">${html}</div></div></li>`;
+  const code = s => `<code class="bg-slate-100 px-1.5 py-0.5 rounded text-[13px]">${s}</code>`;
+  return `<div class="min-h-screen festive-bg py-10 px-4"><div class="max-w-3xl mx-auto">
+    <div class="text-center mb-8">
+      <div class="mx-auto w-16 h-16 rounded-2xl bg-rose-600 text-white grid place-items-center shadow-lg shadow-rose-200"><i data-lucide="settings" class="w-8 h-8"></i></div>
+      <h1 class="font-display text-3xl font-extrabold mt-4">Configuração inicial</h1>
+      <p class="text-slate-500 mt-2">Os dados ficam numa <b>planilha privada no seu Google Drive</b>. Faça isto uma única vez (≈15 min).</p>
+    </div>
+    <div class="${CARD} p-6 sm:p-8"><ol class="space-y-6">
+      ${step(1, 'Publique este arquivo', `<p>Arraste a pasta com o ${code('index.html')} em <a class="text-rose-600 font-semibold underline" href="https://app.netlify.com/drop" target="_blank" rel="noopener">app.netlify.com/drop</a> (ou use Vercel / GitHub Pages). Anote o endereço gerado, ex.: ${code('https://meu-amigo.netlify.app')}.</p>`)}
+      ${step(2, 'Crie o ID de login do Google', `<p>Em <a class="text-rose-600 font-semibold underline" href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener">console.cloud.google.com</a>: crie um projeto › <b>Google Auth Platform</b> › configure a tela de consentimento (tipo <b>Externo</b>, nome do app e seu e-mail) › em <b>Público-alvo</b>, clique em <b>Publicar app</b>.</p>
+        <p>Depois: <b>Clientes</b> › Criar cliente › tipo <b>Aplicativo da Web</b> › em <b>Origens JavaScript autorizadas</b> adicione o endereço do passo 1 › Criar. Copie o <b>ID do cliente</b>.</p>`)}
+      ${step(3, 'Crie a planilha e cole o script', `<p>No Google Drive, crie uma <b>planilha nova</b> › <b>Extensões › Apps Script</b> › apague o conteúdo e cole o arquivo ${code('Code.gs')}. Na linha ${code('GOOGLE_CLIENT_ID')}, cole o ID do passo 2. Salve.</p>`)}
+      ${step(4, 'Prepare a planilha', `<p>No topo do editor, escolha a função ${code('setup')} e clique em <b>Executar</b>. Autorize o acesso (em “app não verificado”, clique em Avançado › Acessar). As abas são criadas automaticamente.</p>`)}
+      ${step(5, 'Publique a API', `<p><b>Implantar › Nova implantação</b> › tipo <b>App da Web</b> › Executar como: <b>Eu</b> › Quem pode acessar: <b>Qualquer pessoa</b> › Implantar. Copie a URL que termina em ${code('/exec')}.</p>`)}
+      ${step(6, 'Preencha o index.html e publique de novo', `<p>No topo do script deste arquivo, preencha ${code('API_URL')} (passo 5) e ${code('GOOGLE_CLIENT_ID')} (passo 2). Publique novamente no mesmo endereço do passo 1. Pronto! 🎉</p>`)}
+    </ol>
+    <div class="mt-8 flex gap-3 rounded-2xl bg-amber-50 border border-amber-100 p-4 text-sm text-amber-800">
+      <i data-lucide="lightbulb" class="w-5 h-5 shrink-0 mt-0.5"></i>
+      <p>Se alterar o ${code('Code.gs')} depois, use <b>Implantar › Gerenciar implantações › editar › Nova versão</b> para manter a mesma URL.</p>
+    </div></div>
+  </div></div>`;
+}
+
+function viewLogin() {
+  const notice = S.pendingGroup ? `<div class="mb-4 flex items-center gap-3 rounded-2xl bg-emerald-50 border border-emerald-100 p-4 text-emerald-800">
+      <i data-lucide="ticket" class="w-5 h-5 shrink-0"></i><p class="text-sm"><b>Você recebeu um convite!</b> Entre com sua conta Google para acessar o grupo.</p></div>` : '';
+  return `<div class="min-h-screen festive-bg flex items-center justify-center p-4 py-10"><div class="w-full max-w-md">
+    <div class="text-center mb-7">
+      <div class="mx-auto w-16 h-16 rounded-2xl bg-rose-600 text-white grid place-items-center shadow-lg shadow-rose-200 floaty"><i data-lucide="gift" class="w-8 h-8"></i></div>
+      <h1 class="font-display text-3xl sm:text-4xl font-extrabold mt-4 text-slate-900">Amigo <span class="text-rose-600">Secreto</span></h1>
+      <p class="text-slate-500 mt-1.5">Sorteios com sigilo absoluto, direto do celular.</p>
+    </div>
+    ${notice}
+    <div class="${CARD} shadow-xl shadow-slate-200/60 p-6 sm:p-8">
+      <h2 class="font-display text-xl font-bold text-slate-900 text-center">Entre para continuar</h2>
+      <p class="text-sm text-slate-500 text-center mt-1">Use sua conta Google — sem senha nova para decorar.</p>
+      <div id="gbtn" class="mt-6 flex justify-center min-h-[44px]"><span class="spinner text-slate-400 mt-3"></span></div>
+      <div class="mt-6 flex gap-3 rounded-2xl bg-slate-50 border border-slate-100 p-3.5 text-sm text-slate-600">
+        <i data-lucide="shield-check" class="w-5 h-5 text-emerald-600 shrink-0 mt-0.5"></i>
+        <p>Sua identidade é confirmada <b>pelo próprio Google</b>. Ninguém consegue entrar como você para espiar o seu resultado.</p>
+      </div>
+      ${inIframe() ? `<p class="text-xs text-slate-400 text-center mt-4">Se o login não abrir, <a href="${esc(baseUrl() + location.search)}" target="_blank" rel="noopener" class="text-rose-600 font-semibold underline">abra o app em uma nova aba</a>.</p>` : ''}
+    </div>
+    <p class="text-center text-xs text-slate-400 mt-6 flex items-center justify-center gap-1.5"><i data-lucide="lock" class="w-3.5 h-3.5"></i> Nem o organizador consegue ver quem tirou quem.</p>
+  </div></div>`;
+}
+
+function topbar() {
+  const u = S.user;
+  return `<header class="sticky top-0 z-30 bg-white/85 backdrop-blur border-b border-slate-200/70">
+    <div class="max-w-5xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
+      <button data-action="go-lobby" class="flex items-center gap-2.5 min-w-0">
+        <span class="w-9 h-9 rounded-xl bg-rose-600 text-white grid place-items-center shadow shadow-rose-200 shrink-0"><i data-lucide="gift" class="w-5 h-5"></i></span>
+        <span class="font-display font-extrabold text-lg text-slate-900 truncate">Amigo<span class="text-rose-600">Secreto</span></span>
+      </button>
+      <div class="flex items-center gap-2">
+        <div class="hidden sm:flex flex-col items-end leading-tight"><span class="text-sm font-semibold">${esc(u.name)}</span><span class="text-xs text-slate-500">${esc(u.email)}</span></div>
+        ${u.picture ? `<img src="${esc(u.picture)}" alt="" referrerpolicy="no-referrer" class="w-9 h-9 rounded-full object-cover ring-2 ring-white shadow">` : `<span class="w-9 h-9 rounded-full grid place-items-center font-bold text-sm ${avatarColor(u.email)}">${esc(initials(u.name))}</span>`}
+        <button data-action="logout" class="p-2 rounded-xl hover:bg-slate-100 text-slate-500" title="Sair" aria-label="Sair"><i data-lucide="log-out" class="w-5 h-5"></i></button>
+      </div>
+    </div>
+  </header>`;
+}
+
+function viewLobby() {
+  let list;
+  if (!S.groupsLoaded) list = [1, 2].map(() => `<div class="h-24 rounded-2xl skeleton"></div>`).join('');
+  else if (!S.groups.length) list = `<div class="${CARD} p-8 text-center sm:col-span-2">
+      <div class="mx-auto w-14 h-14 rounded-2xl bg-slate-100 text-slate-400 grid place-items-center"><i data-lucide="inbox" class="w-7 h-7"></i></div>
+      <p class="font-semibold text-slate-700 mt-3">Nenhum grupo por aqui ainda</p>
+      <p class="text-sm text-slate-500 mt-1">Crie um sorteio ou entre com o código que você recebeu.</p></div>`;
+  else list = S.groups.map(g => {
+    const drawn = g.status === 'drawn';
+    return `<button data-action="open-group" data-id="${esc(g.id)}" class="text-left ${CARD} p-5 hover:shadow-md hover:border-rose-100 transition group">
+      <div class="flex items-start gap-4">
+        <span class="w-12 h-12 rounded-2xl grid place-items-center shrink-0 ${drawn ? 'bg-emerald-100 text-emerald-600' : 'bg-rose-100 text-rose-600'}"><i data-lucide="${drawn ? 'party-popper' : 'gift'}" class="w-6 h-6"></i></span>
+        <div class="min-w-0 flex-1">
+          <p class="font-display font-bold text-slate-900 truncate">${esc(g.name)}</p>
+          <div class="flex flex-wrap gap-x-3 gap-y-1 mt-1 text-xs text-slate-500">
+            ${g.date ? `<span class="flex items-center gap-1"><i data-lucide="calendar" class="w-3.5 h-3.5"></i>${esc(formatDate(g.date))}</span>` : ''}
+            <span class="flex items-center gap-1"><i data-lucide="users" class="w-3.5 h-3.5"></i>${g.count}</span>
+            <span class="flex items-center gap-1 font-mono"><i data-lucide="hash" class="w-3.5 h-3.5"></i>${esc(g.code)}</span>
+          </div>
+          <div class="flex flex-wrap gap-1.5 mt-2.5">
+            <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full ${drawn ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}">${drawn ? 'Sorteio realizado' : 'Inscrições abertas'}</span>
+            ${g.isOwner ? `<span class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-rose-50 text-rose-700">Organizador</span>` : ''}
+          </div>
+        </div>
+        <i data-lucide="chevron-right" class="w-5 h-5 text-slate-300 group-hover:text-rose-500 mt-3"></i>
+      </div></button>`;
+  }).join('');
+
+  return `${topbar()}<main class="festive-bg min-h-[calc(100vh-4rem)]"><div class="max-w-5xl mx-auto px-4 py-8">
+    <h1 class="font-display text-2xl sm:text-3xl font-extrabold text-slate-900">Olá, ${esc(firstName(S.user.name))}! 🎄</h1>
+    <p class="text-slate-500 mt-1">Organize um sorteio ou participe de um grupo.</p>
+    <div class="grid md:grid-cols-2 gap-4 mt-6">
+      <div class="relative overflow-hidden rounded-3xl hero-gradient text-white p-6 shadow-lg shadow-rose-200">
+        <div class="absolute inset-0 dots opacity-60"></div>
+        <div class="relative">
+          <span class="w-12 h-12 rounded-2xl bg-white/20 grid place-items-center"><i data-lucide="sparkles" class="w-6 h-6"></i></span>
+          <h2 class="font-display text-xl font-bold mt-4">Criar Novo Sorteio</h2>
+          <p class="text-rose-50/90 text-sm mt-1">Defina o evento e compartilhe o link no WhatsApp. Cada pessoa se inscreve sozinha.</p>
+          <button data-action="open-create" class="${BTN} bg-white text-rose-600 hover:bg-rose-50 mt-5"><i data-lucide="plus" class="w-5 h-5"></i> Criar sorteio</button>
+        </div>
+      </div>
+      <form data-form="join-code" class="${CARD} p-6" novalidate>
+        <span class="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-600 grid place-items-center"><i data-lucide="ticket" class="w-6 h-6"></i></span>
+        <h2 class="font-display text-xl font-bold mt-4 text-slate-900">Entrar com Código do Grupo</h2>
+        <p class="text-slate-500 text-sm mt-1">Recebeu um código? Digite abaixo.</p>
+        <div class="flex gap-2 mt-4">
+          <input name="code" data-keep="join-code" required placeholder="AMIGO-4821" autocapitalize="characters" class="${INPUT} font-mono uppercase tracking-wider">
+          <button type="submit" class="${BTN_EMERALD} shrink-0"><i data-lucide="arrow-right" class="w-5 h-5"></i><span class="hidden sm:inline">Entrar</span></button>
+        </div>
+      </form>
+    </div>
+    <div class="flex items-center justify-between mt-10 mb-4">
+      <h2 class="font-display text-xl font-bold text-slate-900 flex items-center gap-2"><i data-lucide="users" class="w-5 h-5 text-rose-600"></i> Seus Grupos</h2>
+      <button data-action="refresh-groups" class="text-sm text-slate-500 hover:text-rose-600 flex items-center gap-1.5"><i data-lucide="refresh-cw" class="w-4 h-4"></i> Atualizar</button>
+    </div>
+    <div class="grid sm:grid-cols-2 gap-3">${list}</div>
+  </div></main>`;
+}
+
+/* ---------- Grupo ---------- */
+const D = () => S.data;
+function viewGroup() {
+  if (!S.data) return `${topbar()}<main class="festive-bg min-h-[calc(100vh-4rem)]"><div class="max-w-5xl mx-auto px-4 py-8 space-y-4"><div class="h-48 rounded-3xl skeleton"></div><div class="h-64 rounded-3xl skeleton"></div></div></main>`;
+  const { group: g, isOwner, me } = D();
+  const drawn = g.status === 'drawn';
+  let content;
+  if (isOwner && me) {
+    content = `<div class="flex p-1 bg-slate-100 rounded-2xl mb-5 max-w-md">${tabBtn('panel', 'layout-dashboard', 'Painel do Organizador')}${tabBtn('mine', 'gift', 'Meu Amigo Secreto')}</div>
+      ${S.tab === 'panel' ? viewOrganizer() : viewMine()}`;
+  } else if (isOwner) content = viewOrganizer();
+  else if (me) content = viewMine();
+  else if (!drawn) content = viewJoin();
+  else content = `<div class="${CARD} p-8 text-center">
+      <div class="mx-auto w-14 h-14 rounded-2xl bg-slate-100 text-slate-500 grid place-items-center"><i data-lucide="lock" class="w-7 h-7"></i></div>
+      <h3 class="font-display text-xl font-bold mt-4">Grupo fechado</h3>
+      <p class="text-slate-500 mt-1">O sorteio deste grupo já foi realizado e não aceita novas inscrições. Fale com o organizador.</p></div>`;
+
+  return `${topbar()}<main class="festive-bg min-h-[calc(100vh-4rem)]"><div class="max-w-5xl mx-auto px-4 py-6 sm:py-8">
+    <button data-action="go-lobby" class="${BTN_GHOST} !px-3 !py-2 -ml-3 mb-3 text-sm"><i data-lucide="arrow-left" class="w-4 h-4"></i> Meus grupos</button>
+    ${groupHeader()}
+    <div class="mt-6">${content}</div>
+  </div></main>`;
+}
+function tabBtn(id, icon, label) {
+  const active = S.tab === id;
+  return `<button data-action="tab" data-tab="${id}" class="flex-1 flex items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-sm font-semibold transition ${active ? 'bg-white text-rose-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}"><i data-lucide="${icon}" class="w-4 h-4"></i><span class="truncate">${label}</span></button>`;
+}
+function groupHeader() {
+  const { group: g, isOwner, participants } = D();
+  const drawn = g.status === 'drawn';
+  return `<section class="relative overflow-hidden rounded-3xl hero-gradient text-white p-6 sm:p-8 shadow-xl shadow-rose-200/70">
+    <div class="absolute inset-0 dots opacity-50"></div><div class="absolute -right-10 -top-10 w-48 h-48 rounded-full bg-white/10"></div>
+    <div class="relative">
+      <div class="flex flex-wrap items-center gap-2 mb-3">
+        <span class="text-xs font-bold uppercase tracking-wider px-2.5 py-1 rounded-full ${drawn ? 'bg-emerald-500' : 'bg-white/20'}">${drawn ? '✓ Sorteio realizado' : '● Inscrições abertas'}</span>
+        ${isOwner ? `<span class="text-xs font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-white/20">Você organiza</span>` : ''}
+      </div>
+      <h1 class="font-display text-2xl sm:text-4xl font-extrabold break-words">${esc(g.name)}</h1>
+      <div class="flex flex-wrap gap-2 mt-4 text-sm">
+        ${g.date ? `<span class="flex items-center gap-1.5 bg-white/15 rounded-xl px-3 py-1.5"><i data-lucide="calendar" class="w-4 h-4"></i>${esc(formatDate(g.date))}</span>` : ''}
+        ${g.value ? `<span class="flex items-center gap-1.5 bg-white/15 rounded-xl px-3 py-1.5"><i data-lucide="wallet" class="w-4 h-4"></i>${esc(formatMoney(g.value))}</span>` : ''}
+        <span class="flex items-center gap-1.5 bg-white/15 rounded-xl px-3 py-1.5"><i data-lucide="users" class="w-4 h-4"></i>${participants.length} participante${participants.length === 1 ? '' : 's'}</span>
+        ${g.ownerName ? `<span class="flex items-center gap-1.5 bg-white/15 rounded-xl px-3 py-1.5"><i data-lucide="crown" class="w-4 h-4"></i>${esc(g.ownerName)}</span>` : ''}
+      </div>
+      <div class="mt-6 flex flex-col sm:flex-row sm:items-center gap-3">
+        <button data-action="copy-code" class="flex items-center justify-between gap-3 bg-white text-slate-900 rounded-2xl px-4 py-3 hover:bg-rose-50 transition">
+          <span class="text-left"><span class="block text-[10px] uppercase font-bold text-slate-400 tracking-wider">Código do grupo</span><span class="font-mono font-extrabold text-lg tracking-wider text-rose-600">${esc(g.code)}</span></span>
+          <i data-lucide="copy" class="w-5 h-5 text-slate-400"></i>
+        </button>
+        <div class="flex gap-2 flex-1 sm:flex-none">
+          <button data-action="share-whatsapp" class="${BTN} flex-1 sm:flex-none bg-[#25D366] text-white hover:brightness-95 shadow-lg shadow-black/10"><i data-lucide="message-circle" class="w-5 h-5"></i> WhatsApp</button>
+          <button data-action="copy-link" class="${BTN} bg-white/20 hover:bg-white/30 text-white" title="Copiar link"><i data-lucide="link" class="w-5 h-5"></i><span class="hidden sm:inline">Copiar link</span></button>
+        </div>
+      </div>
+    </div>
+  </section>`;
+}
+
+function participantRow(p, { drawn, showActions }) {
+  const ps = D().participants;
+  const restricted = (p.restrictions || []).map(k => ps.find(o => o.key === k)?.name).filter(Boolean);
+  const status = drawn ? (p.viewed
+      ? `<span class="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 whitespace-nowrap"><i data-lucide="circle-check" class="w-3.5 h-3.5"></i>Já visualizou</span>`
+      : `<span class="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full bg-slate-100 text-slate-500 whitespace-nowrap"><i data-lucide="clock" class="w-3.5 h-3.5"></i>Ainda não entrou</span>`) : '';
+  return `<li class="flex items-center gap-3 p-3 sm:p-4 rounded-2xl hover:bg-slate-50 transition">
+    <span class="w-11 h-11 rounded-full grid place-items-center font-bold shrink-0 ${avatarColor(p.key)}">${esc(initials(p.name))}</span>
+    <div class="min-w-0 flex-1">
+      <p class="font-semibold text-slate-900 truncate">${esc(p.name)} ${p.isMe ? '<span class="text-xs font-medium text-rose-600">(você)</span>' : ''} ${p.isOwner ? '<i data-lucide="crown" class="inline w-3.5 h-3.5 text-amber-500 -mt-0.5"></i>' : ''}</p>
+      ${p.gift ? `<p class="text-xs text-slate-500 truncate">🎁 ${esc(p.gift)}</p>` : `<p class="text-xs text-slate-400">sem dica de presente</p>`}
+      ${!drawn && restricted.length ? `<p class="text-xs text-amber-700 mt-1 flex items-center gap-1"><i data-lucide="ban" class="w-3.5 h-3.5 shrink-0"></i><span class="truncate">Não tira: ${esc(restricted.join(', '))}</span></p>` : ''}
+    </div>
+    ${status}
+    ${showActions ? `<div class="flex items-center gap-0.5 shrink-0">
+      <button data-action="restrictions" data-key="${esc(p.key)}" class="relative p-2.5 rounded-xl text-slate-500 hover:bg-amber-50 hover:text-amber-600" title="Restrições"><i data-lucide="ban" class="w-5 h-5"></i>
+        ${restricted.length ? `<span class="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-white text-[10px] font-bold grid place-items-center">${restricted.length}</span>` : ''}</button>
+      <button data-action="remove-participant" data-key="${esc(p.key)}" class="p-2.5 rounded-xl text-slate-500 hover:bg-rose-50 hover:text-rose-600" title="Remover"><i data-lucide="trash-2" class="w-5 h-5"></i></button>
+    </div>` : ''}
+  </li>`;
+}
+
+function viewOrganizer() {
+  const { group: g, participants: ps, me } = D();
+  if (g.status === 'drawn') {
+    const viewed = ps.filter(p => p.viewed).length;
+    const pct = ps.length ? Math.round(viewed / ps.length * 100) : 0;
+    return `<div class="grid lg:grid-cols-3 gap-4">
+      <div class="${CARD} p-6 h-fit">
+        <span class="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-600 grid place-items-center"><i data-lucide="party-popper" class="w-6 h-6"></i></span>
+        <h3 class="font-display text-lg font-bold mt-4">Sorteio concluído!</h3>
+        <p class="text-sm text-slate-500 mt-1">Acompanhe quem já descobriu seu amigo secreto.</p>
+        <div class="mt-5"><div class="flex justify-between text-sm font-semibold mb-1.5"><span>${viewed} de ${ps.length} visualizaram</span><span class="text-emerald-600">${pct}%</span></div>
+          <div class="h-3 rounded-full bg-slate-100 overflow-hidden"><div class="h-full rounded-full bg-gradient-to-r from-emerald-500 to-emerald-400 transition-all duration-700" style="width:${pct}%"></div></div></div>
+        <div class="mt-5 flex gap-3 rounded-2xl bg-slate-50 p-3.5 text-sm text-slate-600"><i data-lucide="lock" class="w-5 h-5 text-rose-600 shrink-0 mt-0.5"></i>
+          <p>O sorteio foi feito no servidor: <b>nem o organizador</b> vê quem tirou quem.</p></div>
+        <button data-action="edit-group" class="${BTN_SECONDARY} w-full mt-4 text-sm"><i data-lucide="pencil" class="w-4 h-4"></i> Editar dados do evento</button>
+      </div>
+      <div class="${CARD} p-3 sm:p-4 lg:col-span-2">
+        <h3 class="font-display font-bold px-2 pt-2 pb-3 flex items-center gap-2"><i data-lucide="user-check" class="w-5 h-5 text-emerald-600"></i> Status dos participantes</h3>
+        <ul class="divide-y divide-slate-100">${ps.map(p => participantRow(p, { drawn: true, showActions: false })).join('')}</ul>
+      </div></div>`;
+  }
+  const enough = ps.length >= 3;
+  const totalR = ps.reduce((n, p) => n + (p.restrictions || []).length, 0);
+  return `<div class="grid lg:grid-cols-3 gap-4">
+    <div class="lg:col-span-2 space-y-4">
+      ${!me ? `<div class="${CARD} p-5 flex flex-col sm:flex-row sm:items-center gap-4 !border-2 border-dashed !border-rose-200 bg-rose-50/40">
+        <span class="w-12 h-12 rounded-2xl bg-rose-100 text-rose-600 grid place-items-center shrink-0"><i data-lucide="user-plus" class="w-6 h-6"></i></span>
+        <div class="flex-1"><p class="font-semibold text-slate-900">Você também vai participar?</p><p class="text-sm text-slate-500">Inclua seu Gmail no sorteio. Você continuará sem ver os pares dos outros.</p></div>
+        <button data-action="include-me" class="${BTN_PRIMARY} shrink-0"><i data-lucide="user-plus" class="w-5 h-5"></i> Incluir meu Gmail</button></div>` : ''}
+      <div class="${CARD} p-3 sm:p-4">
+        <div class="flex items-center justify-between px-2 pt-2 pb-3">
+          <h3 class="font-display font-bold flex items-center gap-2"><i data-lucide="users" class="w-5 h-5 text-rose-600"></i> Participantes <span class="text-slate-400 font-medium">(${ps.length})</span></h3>
+          ${totalR ? `<span class="text-xs font-semibold text-amber-700 bg-amber-50 px-2.5 py-1 rounded-full">${totalR} restrição(ões)</span>` : ''}
+        </div>
+        ${ps.length ? `<ul class="divide-y divide-slate-100">${ps.map(p => participantRow(p, { drawn: false, showActions: true })).join('')}</ul>` : `
+          <div class="text-center py-10 px-4"><div class="mx-auto w-14 h-14 rounded-2xl bg-slate-100 text-slate-400 grid place-items-center"><i data-lucide="users" class="w-7 h-7"></i></div>
+          <p class="font-semibold text-slate-700 mt-3">Ninguém inscrito ainda</p><p class="text-sm text-slate-500 mt-1">Compartilhe o link no WhatsApp — cada pessoa entra com o Google e se inscreve sozinha.</p></div>`}
+      </div>
+    </div>
+    <div class="space-y-4">
+      <div class="${CARD} p-6">
+        <span class="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-600 grid place-items-center"><i data-lucide="shuffle" class="w-6 h-6"></i></span>
+        <h3 class="font-display text-lg font-bold mt-4">Realizar sorteio</h3>
+        <ul class="text-sm text-slate-600 mt-3 space-y-2">
+          <li class="flex gap-2"><i data-lucide="${enough ? 'circle-check' : 'circle-dashed'}" class="w-4 h-4 mt-0.5 shrink-0 ${enough ? 'text-emerald-600' : 'text-slate-400'}"></i>Mínimo de 3 participantes (${ps.length}/3)</li>
+          <li class="flex gap-2"><i data-lucide="circle-check" class="w-4 h-4 mt-0.5 shrink-0 text-emerald-600"></i>Ninguém tira a si mesmo</li>
+          <li class="flex gap-2"><i data-lucide="circle-check" class="w-4 h-4 mt-0.5 shrink-0 text-emerald-600"></i>Restrições sempre respeitadas</li>
+          <li class="flex gap-2"><i data-lucide="lock" class="w-4 h-4 mt-0.5 shrink-0 text-rose-600"></i>Inscrições fecham após o sorteio</li>
+        </ul>
+        <button data-action="draw" ${enough ? '' : 'disabled'} class="${BTN_EMERALD} w-full mt-5 !py-3.5"><i data-lucide="sparkles" class="w-5 h-5"></i> Sortear agora</button>
+      </div>
+      <div class="${CARD} p-5">
+        <p class="font-semibold text-slate-900 flex items-center gap-2"><i data-lucide="lightbulb" class="w-5 h-5 text-amber-500"></i> Dica</p>
+        <p class="text-sm text-slate-500 mt-1.5">Use o botão <i data-lucide="ban" class="inline w-4 h-4 -mt-0.5"></i> para impedir que casais ou parentes se tirem.</p>
+        <button data-action="edit-group" class="${BTN_SECONDARY} w-full mt-4 text-sm"><i data-lucide="pencil" class="w-4 h-4"></i> Editar dados do evento</button>
+      </div>
+    </div></div>`;
+}
+
+function myDataForm() {
+  const me = D().me;
+  return `<form data-form="save-me" class="${CARD} p-6" novalidate>
+    <h3 class="font-display text-lg font-bold flex items-center gap-2"><i data-lucide="pencil" class="w-5 h-5 text-rose-600"></i> Meus dados no grupo</h3>
+    <p class="text-sm text-slate-500 mt-1">Sua dica aparece para quem tirou você (atualiza em poucos segundos).</p>
+    <div class="mt-4 space-y-3">
+      <div><label class="${LABEL}">Nome</label><input name="name" data-keep="me-name" maxlength="60" value="${esc(me.name)}" class="${INPUT}"></div>
+      <div><label class="${LABEL}">Sugestão de presente <span class="font-normal text-slate-400">(opcional)</span></label>
+        <textarea name="gift" data-keep="me-gift" maxlength="300" rows="3" placeholder="Ex: livro de suspense, caneca, chocolate amargo, tamanho M…" class="${INPUT} resize-none">${esc(me.gift)}</textarea></div>
+    </div>
+    <button type="submit" class="${BTN_PRIMARY} w-full mt-4"><i data-lucide="save" class="w-5 h-5"></i> Salvar alterações</button>
+  </form>`;
+}
+
+function viewMine() {
+  const { group: g, participants: ps, isOwner } = D();
+  if (g.status !== 'drawn') {
+    return `<div class="grid lg:grid-cols-5 gap-4">
+      <div class="lg:col-span-3 space-y-4">
+        <div class="${CARD} p-6 sm:p-8 text-center">
+          <div class="mx-auto w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 grid place-items-center floaty"><i data-lucide="circle-check-big" class="w-8 h-8"></i></div>
+          <h3 class="font-display text-2xl font-bold mt-4">Você está inscrito! 🎉</h3>
+          <p class="text-slate-500 mt-2">Agora é só aguardar o organizador realizar o sorteio. Quando acontecer, seu amigo secreto aparece aqui.</p>
+        </div>
+        <div class="${CARD} p-5">
+          <p class="font-semibold text-slate-900 mb-3 flex items-center gap-2"><i data-lucide="users" class="w-5 h-5 text-rose-600"></i> Já confirmados (${ps.length})</p>
+          <div class="flex flex-wrap gap-2">${ps.map(p => `<span class="inline-flex items-center gap-2 rounded-full bg-slate-50 border border-slate-100 pl-1 pr-3 py-1 text-sm"><span class="w-6 h-6 rounded-full grid place-items-center text-[10px] font-bold ${avatarColor(p.key)}">${esc(initials(p.name))}</span>${esc(p.name)}</span>`).join('')}</div>
+        </div>
+      </div>
+      <div class="lg:col-span-2 space-y-4">
+        ${myDataForm()}
+        ${!isOwner ? `<button data-action="leave-group" class="${BTN_GHOST} w-full text-sm text-slate-500 hover:!text-rose-600"><i data-lucide="door-open" class="w-4 h-4"></i> Sair deste sorteio</button>` : ''}
+      </div></div>`;
+  }
+  return `<div class="grid lg:grid-cols-5 gap-4"><div class="lg:col-span-3">${viewReveal()}</div><div class="lg:col-span-2">${myDataForm()}</div></div>`;
+}
+
+function viewReveal() {
+  const g = D().group;
+  if (!S.revealed || !S.result) {
+    return `<div class="${CARD} p-8 sm:p-10 text-center">
+      <div class="mx-auto w-20 h-20 rounded-full bg-amber-50 text-amber-500 grid place-items-center floaty"><i data-lucide="eye-off" class="w-10 h-10"></i></div>
+      <h3 class="font-display text-2xl font-bold mt-5">O sorteio foi realizado! 🎁</h3>
+      <div class="mt-4 inline-flex items-start gap-3 text-left rounded-2xl bg-amber-50 border border-amber-100 p-4 text-amber-800 max-w-md">
+        <i data-lucide="triangle-alert" class="w-5 h-5 shrink-0 mt-0.5"></i>
+        <p class="text-sm"><b>Certifique-se de que ninguém está olhando para sua tela</b> antes de revelar seu amigo secreto.</p>
+      </div>
+      <div><button data-action="reveal" class="${BTN_PRIMARY} mt-6 !px-8 !py-4 text-base"><i data-lucide="eye" class="w-5 h-5"></i> Revelar meu amigo secreto</button></div>
+    </div>`;
+  }
+  const r = S.result;
+  return `<div class="${S.justRevealed ? 'reveal-pop' : ''} relative overflow-hidden rounded-3xl hero-gradient text-white p-7 sm:p-10 shadow-2xl shadow-rose-300/60">
+    <div class="absolute inset-0 dots opacity-50"></div><div class="absolute -left-12 -bottom-12 w-48 h-48 rounded-full bg-white/10"></div><div class="absolute -right-8 -top-8 w-36 h-36 rounded-full bg-white/10"></div>
+    <div class="relative text-center">
+      <p class="uppercase tracking-[0.25em] text-xs font-bold text-rose-100">Seu amigo secreto é</p>
+      <div class="mx-auto my-5 w-20 h-20 rounded-3xl bg-white/20 grid place-items-center floaty"><i data-lucide="party-popper" class="w-10 h-10"></i></div>
+      <h2 class="font-display text-4xl sm:text-5xl font-extrabold break-words">${esc(r.name)}</h2>
+      <div class="mt-7 bg-white text-slate-800 rounded-2xl p-5 text-left shadow-lg">
+        <div class="flex items-center justify-between mb-2 gap-2">
+          <span class="text-xs font-bold uppercase tracking-wider text-emerald-700 flex items-center gap-1.5"><i data-lucide="lightbulb" class="w-4 h-4"></i> Sugestão de presente</span>
+          <span class="flex items-center gap-1.5 text-[11px] text-emerald-600 font-semibold"><span class="relative flex h-2 w-2"><span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span><span class="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span></span>atualiza sozinha</span>
+        </div>
+        <p class="whitespace-pre-line break-words leading-relaxed">${r.gift ? esc(r.gift) : '<span class="text-slate-400 italic">Ainda sem dica… se for cadastrada, ela aparece aqui automaticamente.</span>'}</p>
+      </div>
+      ${(g.value || g.date) ? `<p class="mt-4 text-sm text-rose-50">${g.value ? `Valor sugerido: <b>${esc(formatMoney(g.value))}</b>` : ''}${g.value && g.date ? ' · ' : ''}${g.date ? `Troca em <b>${esc(formatDate(g.date))}</b>` : ''}</p>` : ''}
+      <button data-action="hide-result" class="${BTN} mt-6 bg-white/20 hover:bg-white/30 text-white"><i data-lucide="eye-off" class="w-5 h-5"></i> Ocultar resultado</button>
+    </div></div>`;
+}
+
+function viewJoin() {
+  return `<div class="max-w-xl mx-auto"><form data-form="join-group" class="${CARD} p-6 sm:p-8" novalidate>
+    <div class="text-center">
+      <div class="mx-auto w-16 h-16 rounded-2xl bg-emerald-100 text-emerald-600 grid place-items-center floaty"><i data-lucide="user-plus" class="w-8 h-8"></i></div>
+      <h3 class="font-display text-2xl font-bold mt-4">Participar do sorteio</h3>
+      <p class="text-slate-500 mt-1">Confirme seu nome e, se quiser, deixe uma dica para quem tirar você.</p>
+    </div>
+    <div class="mt-6 space-y-4">
+      <div><label class="${LABEL}">Seu nome</label><input name="name" data-keep="join-name" maxlength="60" required value="${esc(S.user.name)}" class="${INPUT}"></div>
+      <div><label class="${LABEL}">Sugestão de presente <span class="font-normal text-slate-400">(opcional, pode editar depois)</span></label>
+        <textarea name="gift" data-keep="join-gift" maxlength="300" rows="3" placeholder="Ex: livro, caneca, vinho tinto, tamanho M…" class="${INPUT} resize-none"></textarea></div>
+    </div>
+    <button type="submit" class="${BTN_EMERALD} w-full mt-6 !py-3.5 text-base"><i data-lucide="circle-check" class="w-5 h-5"></i> Confirmar participação</button>
+    <p class="text-xs text-slate-400 text-center mt-4">Entrando como <b>${esc(S.user.email)}</b></p>
+  </form></div>`;
+}
+
+/* ===================== Fluxo e dados ===================== */
+function clearGroup() { Object.assign(S, { groupId: null, data: null, dataKey: '', tabInit: false, revealed: false, justRevealed: false, result: null }); }
+function stopPolling() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
+function startPolling() {
+  stopPolling();
+  pollTimer = setInterval(() => {
+    if (document.hidden || S.view !== 'group' || !S.groupId || $('#modal-root').innerHTML) return;
+    loadGroup(true);
+    if (S.revealed) loadResult(true);
+  }, POLL_MS);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.view === 'group' && S.groupId) loadGroup(true); });
+
+async function afterLogin() {
+  S.view = 'lobby';
+  const pending = S.pendingGroup; S.pendingGroup = null;
+  if (pending) { render(); await openByRef(pending); }
+  else { render(); loadGroups(); }
+}
+async function loadGroups() {
+  try { S.groups = await api('myGroups'); }
+  catch (e) { if (e.code !== 'auth') toast(e.message, 'error'); }
+  S.groupsLoaded = true;
+  if (S.view === 'lobby') render();
+}
+function goLobby() { stopPolling(); clearGroup(); setUrlGroup(null); S.view = 'lobby'; render(); loadGroups(); window.scrollTo({ top: 0 }); }
+
+async function openByRef(ref) {
+  try { const { id } = await api('resolve', { ref }); await openGroup(id); }
+  catch (e) { if (e.code !== 'auth') { toast(e.message, 'error'); goLobby(); } }
+}
+async function openGroup(id) {
+  stopPolling(); clearGroup();
+  S.groupId = id; S.view = 'group'; setUrlGroup(id);
+  render(); window.scrollTo({ top: 0 });
+  await loadGroup(false);
+  startPolling();
+}
+async function loadGroup(silent) {
+  const id = S.groupId; if (!id) return;
+  try {
+    const data = await api('getGroup', { id });
+    if (S.groupId !== id) return;
+    const key = JSON.stringify(data);
+    if (key === S.dataKey) return;           // nada mudou: não redesenha
+    const wasDrawn = S.data?.group.status === 'drawn';
+    S.data = data; S.dataKey = key;
+    if (!S.tabInit) { S.tab = data.isOwner ? 'panel' : 'mine'; S.tabInit = true; }
+    if (!wasDrawn && data.group.status === 'drawn' && silent && data.me) toast('🎉 O sorteio foi realizado! Revele seu amigo secreto.', 'success', 6000);
+    render();
+  } catch (e) {
+    if (e.code === 'auth') return;
+    if (!silent) { toast(e.message, 'error'); if (e.code === 'notfound') goLobby(); }
+  }
+}
+async function loadResult(silent) {
+  try {
+    const r = await api('myResult', { id: S.groupId });
+    const changed = JSON.stringify(r) !== JSON.stringify(S.result);
+    S.result = r;
+    if (changed) render();
+  } catch (e) { if (!silent && e.code !== 'auth') toast(e.message, 'error'); }
+}
+
+function openCreateModal() {
+  openModal({ title: 'Criar Novo Sorteio', icon: 'sparkles', body: `<form data-form="create-group" class="space-y-4" novalidate>
+    <div><label class="${LABEL}">Nome do evento</label><input name="name" required maxlength="80" placeholder="Ex: Amigo Secreto da Família 2026" class="${INPUT}"></div>
+    <div class="grid grid-cols-2 gap-3">
+      <div><label class="${LABEL}">Data da troca</label><input name="date" type="date" class="${INPUT}"></div>
+      <div><label class="${LABEL}">Valor sugerido (R$)</label><input name="value" type="number" inputmode="decimal" min="0" step="0.01" placeholder="100" class="${INPUT}"></div>
+    </div>
+    <label class="flex items-start gap-3 rounded-2xl border border-slate-200 p-4 cursor-pointer hover:bg-slate-50">
+      <input type="checkbox" name="includeMe" checked class="w-5 h-5 mt-0.5 accent-rose-600" onchange="this.closest('form').querySelector('[data-gift-wrap]').classList.toggle('hidden', !this.checked)">
+      <span><span class="font-semibold text-slate-800 block">Também vou participar</span><span class="text-sm text-slate-500">Inclui seu Gmail no sorteio. Você não verá os pares dos outros.</span></span>
+    </label>
+    <div data-gift-wrap><label class="${LABEL}">Sua sugestão de presente <span class="font-normal text-slate-400">(opcional)</span></label>
+      <textarea name="gift" maxlength="300" rows="2" placeholder="Ex: livro, caneca, chocolate…" class="${INPUT} resize-none"></textarea></div>
+    <div class="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
+      <button type="button" data-action="close-modal" class="${BTN_SECONDARY}">Cancelar</button>
+      <button type="submit" class="${BTN_PRIMARY}"><i data-lucide="sparkles" class="w-5 h-5"></i> Criar sorteio</button>
+    </div></form>` });
+}
+async function createGroup(f) {
+  const name = f.name.value.trim();
+  if (name.length < 3) return toast('Dê um nome ao evento (mín. 3 caracteres).', 'error');
+  const { id, code } = await api('createGroup', { name, date: f.date.value, value: f.value.value, includeMe: f.includeMe.checked, gift: f.gift.value, myName: S.user.name });
+  closeModal(); toast(`Sorteio criado! Código: ${code}`, 'success');
+  await openGroup(id);
+}
+function openEditGroupModal() {
+  const g = D().group;
+  openModal({ title: 'Editar evento', icon: 'pencil', body: `<form data-form="edit-group" class="space-y-4" novalidate>
+    <div><label class="${LABEL}">Nome do evento</label><input name="name" required maxlength="80" value="${esc(g.name)}" class="${INPUT}"></div>
+    <div class="grid grid-cols-2 gap-3">
+      <div><label class="${LABEL}">Data da troca</label><input name="date" type="date" value="${esc(g.date)}" class="${INPUT}"></div>
+      <div><label class="${LABEL}">Valor sugerido (R$)</label><input name="value" type="number" min="0" step="0.01" value="${g.value ? esc(g.value) : ''}" class="${INPUT}"></div>
+    </div>
+    <div class="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
+      <button type="button" data-action="close-modal" class="${BTN_SECONDARY}">Cancelar</button>
+      <button type="submit" class="${BTN_PRIMARY}"><i data-lucide="save" class="w-5 h-5"></i> Salvar</button>
+    </div></form>` });
+}
+async function saveGroup(f) {
+  await api('updateGroup', { id: S.groupId, name: f.name.value, date: f.date.value, value: f.value.value });
+  closeModal(); toast('Evento atualizado.', 'success'); await loadGroup(false);
+}
+async function joinGroup(name, gift) {
+  if (String(name).trim().length < 2) return toast('Informe seu nome.', 'error');
+  await api('join', { id: S.groupId, name, gift });
+  toast('Participação confirmada! 🎉', 'success'); await loadGroup(false);
+}
+function openIncludeMeModal() {
+  openModal({ title: 'Incluir meu Gmail', icon: 'user-plus', body: `<form data-form="include-me" class="space-y-4" novalidate>
+    <p class="text-sm text-slate-600">Você entrará no sorteio como <b>${esc(S.user.email)}</b>. Mesmo sendo organizador, só verá o <b>seu</b> amigo secreto.</p>
+    <div><label class="${LABEL}">Seu nome</label><input name="name" maxlength="60" required value="${esc(S.user.name)}" class="${INPUT}"></div>
+    <div><label class="${LABEL}">Sugestão de presente <span class="font-normal text-slate-400">(opcional)</span></label><textarea name="gift" maxlength="300" rows="2" class="${INPUT} resize-none" placeholder="Ex: livro, caneca…"></textarea></div>
+    <div class="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
+      <button type="button" data-action="close-modal" class="${BTN_SECONDARY}">Cancelar</button>
+      <button type="submit" class="${BTN_PRIMARY}"><i data-lucide="user-plus" class="w-5 h-5"></i> Participar</button>
+    </div></form>` });
+}
+async function saveMe(f) {
+  if (f.name.value.trim().length < 2) return toast('Informe seu nome.', 'error');
+  await api('updateMe', { id: S.groupId, name: f.name.value, gift: f.gift.value });
+  f.querySelectorAll('[data-keep]').forEach(el => delete el.dataset.dirty);
+  toast('Dados salvos!', 'success'); await loadGroup(false);
+}
+async function leaveGroup() {
+  if (!await confirmDialog({ title: 'Sair deste sorteio?', message: 'Sua inscrição será removida. Você pode entrar de novo enquanto o sorteio não for realizado.', confirmText: 'Sair do sorteio', danger: true, icon: 'door-open' })) return;
+  await api('leave', { id: S.groupId }); toast('Você saiu do sorteio.', 'info'); goLobby();
+}
+async function removeParticipant(key) {
+  const p = D().participants.find(x => x.key === key); if (!p) return;
+  if (!await confirmDialog({ title: p.isMe ? 'Retirar sua participação?' : `Remover ${p.name}?`, message: p.isMe ? 'Você continuará como organizador, mas fora do sorteio.' : `<b>${esc(p.name)}</b> será removido(a) do grupo e das restrições dos outros.`, confirmText: 'Remover', danger: true, icon: 'trash-2' })) return;
+  await api('removeParticipant', { id: S.groupId, key }); toast('Participante removido.', 'success'); await loadGroup(false);
+}
+function openRestrictionsModal(key) {
+  const ps = D().participants;
+  const p = ps.find(x => x.key === key); if (!p) return;
+  const others = ps.filter(o => o.key !== key);
+  openModal({ title: `Restrições de ${firstName(p.name)}`, icon: 'ban', iconCls: 'bg-amber-100 text-amber-600', body: `<form data-form="save-restrictions" data-key="${esc(key)}" novalidate>
+    <p class="text-sm text-slate-600">Marque quem <b>${esc(p.name)}</b> <b class="text-rose-600">não pode tirar</b> (ex: cônjuge, namorado(a), irmão).</p>
+    <div class="mt-4 space-y-2 max-h-72 overflow-y-auto scroll-thin pr-1">
+      ${others.length ? others.map(o => `<label class="flex items-center gap-3 p-3 rounded-2xl border border-slate-200 cursor-pointer hover:bg-slate-50 has-[:checked]:border-amber-300 has-[:checked]:bg-amber-50">
+        <input type="checkbox" name="r" value="${esc(o.key)}" ${(p.restrictions || []).includes(o.key) ? 'checked' : ''} class="w-5 h-5 accent-amber-500">
+        <span class="w-8 h-8 rounded-full grid place-items-center text-xs font-bold ${avatarColor(o.key)}">${esc(initials(o.name))}</span>
+        <span class="font-medium text-slate-800 flex-1 truncate">${esc(o.name)}</span>
+        ${(o.restrictions || []).includes(key) ? `<span class="text-[11px] text-slate-400 whitespace-nowrap">↩ já não tira ${esc(firstName(p.name))}</span>` : ''}
+      </label>`).join('') : '<p class="text-sm text-slate-500">Não há outros participantes ainda.</p>'}
+    </div>
+    <label class="mt-4 flex items-start gap-3 rounded-2xl bg-emerald-50 border border-emerald-100 p-4 cursor-pointer">
+      <input type="checkbox" name="mutual" checked class="w-5 h-5 mt-0.5 accent-emerald-600">
+      <span><span class="font-semibold text-emerald-800 block">Aplicar restrição mútua (ida e volta)</span><span class="text-sm text-emerald-700/80">Se ${esc(firstName(p.name))} não tira Fulano, Fulano também não tira ${esc(firstName(p.name))}.</span></span>
+    </label>
+    <div class="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 mt-6">
+      <button type="button" data-action="close-modal" class="${BTN_SECONDARY}">Cancelar</button>
+      <button type="submit" class="${BTN_PRIMARY}"><i data-lucide="save" class="w-5 h-5"></i> Salvar restrições</button>
+    </div></form>` });
+}
+async function saveRestrictions(f) {
+  const keys = [...f.querySelectorAll('input[name=r]:checked')].map(i => i.value);
+  await api('setRestrictions', { id: S.groupId, key: f.dataset.key, keys, mutual: f.mutual.checked });
+  closeModal(); toast('Restrições salvas.', 'success'); await loadGroup(false);
+}
+async function runDraw() {
+  const n = D().participants.length;
+  if (n < 3) return toast('São necessários pelo menos 3 participantes.', 'error');
+  if (!await confirmDialog({ title: 'Realizar o sorteio agora?', message: `Serão sorteados <b>${n} participantes</b>. As inscrições serão <b>encerradas</b> e o sorteio <b>não pode ser desfeito</b>.<br><br>🔒 O sorteio acontece no servidor — ninguém, nem você, verá quem tirou quem.`, confirmText: 'Sortear agora', icon: 'shuffle' })) return;
+  try {
+    await api('draw', { id: S.groupId });
+  } catch (e) {
+    if (e.code === 'impossible') {
+      openModal({ title: 'Sorteio impossível', icon: 'circle-alert', body: `<p class="text-slate-600 leading-relaxed">${esc(e.message)}</p><div class="flex justify-end mt-6"><button data-action="close-modal" class="${BTN_PRIMARY}">Entendi</button></div>` });
+      return;
+    }
+    throw e;
+  }
+  celebrate();
+  toast('Sorteio realizado! Avise o grupo para cada um ver seu amigo secreto. 🎉', 'success', 6000);
+  await loadGroup(false);
+}
+function whatsappMessage() {
+  const g = D().group, drawn = g.status === 'drawn';
+  return [
+    `🎁 *AMIGO SECRETO — ${g.name}*`, '',
+    g.date ? `📅 *Data:* ${formatDate(g.date)}` : null,
+    g.value ? `💰 *Valor sugerido:* ${formatMoney(g.value)}` : null,
+    `🔑 *Código do grupo:* ${g.code}`, '',
+    drawn ? '🎉 O sorteio já foi realizado! Entre com sua conta Google e descubra quem você tirou:' : '👉 Entre com sua conta Google, confirme seu nome e deixe uma dica de presente (opcional):',
+    shareLink(g.id), '',
+    '🤫 Sigilo total: cada um só vê o próprio amigo secreto.'
+  ].filter(l => l !== null).join('\n');
+}
+
+/* ===================== Eventos ===================== */
+const actions = {
+  'close-modal': () => closeModal(),
+  'logout': () => logout(),
+  'go-lobby': () => { if (S.user) goLobby(); },
+  'refresh-groups': () => { S.groupsLoaded = false; render(); loadGroups(); },
+  'open-create': () => openCreateModal(),
+  'open-group': el => openGroup(el.dataset.id),
+  'tab': el => { S.tab = el.dataset.tab; render(); },
+  'copy-code': async () => toast(await copyText(D().group.code) ? `Código ${D().group.code} copiado!` : 'Não foi possível copiar.', 'success'),
+  'copy-link': async () => toast(await copyText(shareLink(D().group.id)) ? 'Link de convite copiado!' : 'Não foi possível copiar.', 'success'),
+  'share-whatsapp': () => openExternal(`https://wa.me/?text=${encodeURIComponent(whatsappMessage())}`),
+  'edit-group': () => openEditGroupModal(),
+  'include-me': () => openIncludeMeModal(),
+  'restrictions': el => openRestrictionsModal(el.dataset.key),
+  'remove-participant': el => removeParticipant(el.dataset.key),
+  'leave-group': () => leaveGroup(),
+  'draw': el => withBusy(el, runDraw),
+  'reveal': el => withBusy(el, async () => {
+    await loadResult(false);
+    if (!S.result) return;
+    S.revealed = true; S.justRevealed = true; render(); celebrate();
+  }),
+  'hide-result': () => { S.revealed = false; render(); toast('Resultado ocultado.', 'info', 2000); },
+};
+document.addEventListener('click', async e => {
+  const el = e.target.closest('[data-action]'); if (!el) return;
+  const fn = actions[el.dataset.action]; if (!fn) return;
+  e.preventDefault();
+  try { await fn(el, e); } catch (err) { console.error(err); if (err.code !== 'auth') toast(err.message || 'Erro inesperado.', 'error'); }
+});
+const forms = {
+  'join-code': async f => { const v = f.code.value.trim(); if (!v) return toast('Digite o código do grupo.', 'error'); await openByRef(v); },
+  'create-group': createGroup,
+  'edit-group': saveGroup,
+  'join-group': f => joinGroup(f.name.value, f.gift.value),
+  'include-me': async f => { await joinGroup(f.name.value, f.gift.value); closeModal(); },
+  'save-me': saveMe,
+  'save-restrictions': saveRestrictions,
+};
+document.addEventListener('submit', async e => {
+  const f = e.target.closest('form[data-form]'); if (!f) return;
+  e.preventDefault();
+  const fn = forms[f.dataset.form]; if (!fn) return;
+  try { await withBusy(f.querySelector('[type=submit]'), () => fn(f)); }
+  catch (err) { console.error(err); if (err.code !== 'auth') toast(err.message || 'Erro inesperado.', 'error'); }
+});
+
+/* ===================== Inicialização ===================== */
+(function boot() {
+  try { S.pendingGroup = new URLSearchParams(location.search).get('grupo'); } catch (_) {}
+  if (!isConfigured()) { S.view = 'setup'; render(); return; }
+  const saved = lsGet('as_token');
+  if (saved) { try { const p = parseJwt(saved); if (p.exp * 1000 > Date.now() + 120000) setToken(saved); } catch (_) {} }
+  initGis();
+  if (S.token) afterLogin();
+  else { S.view = 'login'; render(); }
+})();
+</script>
+</body>
+</html>
